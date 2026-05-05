@@ -1,12 +1,31 @@
-import { bufferToBase64 } from "../../utils/base64";
+import { base64ToBuffer, bufferToBase64 } from "../../utils/base64";
+
+async function importPublicKey(keyInput) {
+  if (keyInput && keyInput.type === "public") return keyInput;
+
+  const keyString =
+    typeof keyInput === "string" ? keyInput : keyInput?.public_key;
+
+  if (!keyString) throw new Error("Invalid public key data");
+
+  const keyBuffer = base64ToBuffer(keyString);
+
+  return await window.crypto.subtle.importKey(
+    "spki",
+    keyBuffer,
+    { name: "RSA-OAEP", hash: "SHA-256" },
+    true,
+    ["encrypt"]
+  );
+}
 
 export async function encryptMessage(
   plaintext,
-  recipientPublicKey,
-  senderPublicKey
+  recipientPubKeyData,
+  myPubKeyData
 ) {
-  const encoder = new TextEncoder();
-  const encodedText = encoder.encode(plaintext);
+  const recipientKey = await importPublicKey(recipientPubKeyData);
+  const myKey = await importPublicKey(myPubKeyData);
 
   const aesKey = await window.crypto.subtle.generateKey(
     { name: "AES-GCM", length: 256 },
@@ -15,31 +34,32 @@ export async function encryptMessage(
   );
 
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const encodedMessage = new TextEncoder().encode(plaintext);
 
   const ciphertextBuffer = await window.crypto.subtle.encrypt(
     { name: "AES-GCM", iv: iv },
     aesKey,
-    encodedText
+    encodedMessage
   );
 
   const rawAesKey = await window.crypto.subtle.exportKey("raw", aesKey);
 
-  const encryptedKeyBuffer = await window.crypto.subtle.encrypt(
+  const encryptedKeyForRecipient = await window.crypto.subtle.encrypt(
     { name: "RSA-OAEP" },
-    recipientPublicKey,
+    recipientKey,
     rawAesKey
   );
 
-  const encryptedKeyForSelfBuffer = await window.crypto.subtle.encrypt(
+  const encryptedKeyForSelf = await window.crypto.subtle.encrypt(
     { name: "RSA-OAEP" },
-    senderPublicKey,
+    myKey,
     rawAesKey
   );
 
   return {
     ciphertext: bufferToBase64(ciphertextBuffer),
     iv: bufferToBase64(iv),
-    encryptedKey: bufferToBase64(encryptedKeyBuffer),
-    encryptedKeyForSelf: bufferToBase64(encryptedKeyForSelfBuffer),
+    encryptedKey: bufferToBase64(encryptedKeyForRecipient),
+    encryptedKeyForSelf: bufferToBase64(encryptedKeyForSelf),
   };
 }
