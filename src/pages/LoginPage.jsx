@@ -34,7 +34,7 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center p-4">
       {/* The Vault Card */}
       <div className="w-full max-w-md bg-zinc-900 rounded-2xl border border-zinc-800 shadow-2xl p-8 relative overflow-hidden">
-        <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-600 to-emerald-400"></div>
+        <div className="absolute top-0 left-0 right-0 h-1 bg-linear-to-r from-emerald-600 to-emerald-400"></div>
 
         {/* Header */}
         <div className="text-center mb-8">
@@ -92,7 +92,7 @@ export default function LoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 className="block w-full pl-10 pr-3 py-2.5 bg-zinc-950 border border-zinc-800 rounded-lg text-zinc-100 placeholder-zinc-600 focus:outline-none
                  focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
-                placeholder="Decrypt your local vault"
+                placeholder="Enter your secure password"
               />
             </div>
           </div>

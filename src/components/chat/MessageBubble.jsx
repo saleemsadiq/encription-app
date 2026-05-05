@@ -46,7 +46,7 @@ export default function MessageBubble({ message, isOwn }) {
       <div className="flex flex-col gap-0.5 max-w-[70%]">
         <div
           className={`
-            px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words
+            px-4 py-2.5 rounded-2xl text-sm leading-relaxed wrap-break-word
             ${
               isOwn
                 ? "bg-accent text-white rounded-br-sm"
