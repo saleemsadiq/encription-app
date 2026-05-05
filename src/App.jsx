@@ -6,8 +6,8 @@ import LoginPage from "./pages/LoginPage";
 import ChatPage from "./pages/ChatPage";
 import RegisterPage from "./pages/RegisterPage";
 import { SocketProvider } from "./context/SocketContext";
+import { useTokenRefresh } from "./hooks/useTokenRefresh";
 
-// A protective wrapper that kicks unauthenticated users back to login
 const ProtectedRoute = ({ children }) => {
   const { user, loading } = useAuth();
 
@@ -26,30 +26,36 @@ const ProtectedRoute = ({ children }) => {
   return children;
 };
 
+// ✅ Moved here so it's always inside AuthProvider
+function AppInner() {
+  useTokenRefresh();
+
+  return (
+    <BrowserRouter>
+      <div className="min-h-screen bg-zinc-950 text-zinc-300 font-sans selection:bg-emerald-500/30">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route
+            path="/chat"
+            element={
+              <ProtectedRoute>
+                <ChatPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route path="*" element={<Navigate to="/chat" replace />} />
+        </Routes>
+      </div>
+    </BrowserRouter>
+  );
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <SocketProvider>
-        <BrowserRouter>
-          <div className="min-h-screen bg-zinc-950 text-zinc-300 font-sans selection:bg-emerald-500/30">
-            <Routes>
-              <Route path="/login" element={<LoginPage />} />
-              <Route path="/register" element={<RegisterPage />} />
-
-              <Route
-                path="/chat"
-                element={
-                  <ProtectedRoute>
-                    <ChatPage />
-                  </ProtectedRoute>
-                }
-              />
-
-              {/* Catch-all redirect */}
-              <Route path="*" element={<Navigate to="/chat" replace />} />
-            </Routes>
-          </div>
-        </BrowserRouter>
+        <AppInner />
       </SocketProvider>
     </AuthProvider>
   );

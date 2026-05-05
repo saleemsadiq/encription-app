@@ -4,7 +4,7 @@ import {
   register as authRegister,
   logout as authLogout,
 } from "../services/auth";
-import { apiFetch, setAccessToken } from "../services/api";
+import { apiFetch, setAccessToken, setRefreshToken } from "../services/api";
 import { getPrivateKey } from "../services/keyStore";
 
 export const AuthContext = createContext(null);
@@ -14,26 +14,26 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Attempt to restore session on initial page load
     const initializeAuth = async () => {
       const refreshToken = localStorage.getItem("refresh_token");
       const storedPrivateKey = await getPrivateKey();
 
       if (refreshToken && storedPrivateKey) {
         try {
-          // Get a fresh access token using the refresh token
           const refreshRes = await apiFetch("/auth/refresh", {
             method: "POST",
             body: JSON.stringify({ refresh_token: refreshToken }),
           });
-          setAccessToken(refreshRes.access_token);
 
-          // Fetch the user profile data
+          setAccessToken(refreshRes.access_token);
+          // ✅ Load the refresh token back into memory so useTokenRefresh
+          // and the WebSocket reconnect logic can use it
+          setRefreshToken(refreshToken);
+
           const userProfile = await apiFetch("/auth/me");
           setUser(userProfile);
         } catch (error) {
           console.error("Session expired or invalid", error);
-          // If the refresh token is dead, clear the local storage
           localStorage.removeItem("refresh_token");
         }
       }
@@ -43,7 +43,6 @@ export function AuthProvider({ children }) {
     initializeAuth();
   }, []);
 
-  // Wrap the service functions to also update React state
   const login = async (username, password) => {
     const userData = await authLogin(username, password);
     setUser(userData);

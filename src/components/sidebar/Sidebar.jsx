@@ -4,7 +4,7 @@ import { useSocket } from "../../hooks/useSocket";
 import { searchUsers } from "../../services/messages";
 import { LogOut, Search, ShieldCheck, Loader2 } from "lucide-react";
 
-export default function Sidebar({ onSelectUser, selectedUserId }) {
+export default function Sidebar({ onSelectUser, selectedUser }) {
   const { user, logout } = useAuth();
   const { isConnected } = useSocket();
 
@@ -101,9 +101,9 @@ export default function Sidebar({ onSelectUser, selectedUserId }) {
         {results.map((foundUser) => (
           <button
             key={foundUser.id}
-            onClick={() => onSelectUser(foundUser.id)}
+            onClick={() => onSelectUser(foundUser)}
             className={`w-full flex items-center p-3 rounded-xl transition-all duration-200 ${
-              selectedUserId === foundUser.id
+              selectedUser?.id === foundUser.id
                 ? "bg-zinc-800/80 border-l-2 border-emerald-500 shadow-md"
                 : "hover:bg-zinc-800/40 border-l-2 border-transparent"
             }`}
@@ -117,7 +117,7 @@ export default function Sidebar({ onSelectUser, selectedUserId }) {
               <div className="flex items-center justify-between mb-0.5">
                 <span
                   className={`text-sm font-semibold ${
-                    selectedUserId === foundUser.id
+                    selectedUser?.id === foundUser.id
                       ? "text-emerald-400"
                       : "text-zinc-200"
                   }`}

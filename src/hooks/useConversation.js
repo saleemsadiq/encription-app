@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "./useAuth";
 import {
   getMessageHistory,
@@ -9,6 +9,24 @@ import { wsService } from "../services/websocket";
 import { getPrivateKey } from "../services/keyStore";
 import { decryptMessage, encryptMessage } from "../services/crypto";
 
+async function decryptOne(msg, myPrivateKey, currentUserId) {
+  const isSentByMe = msg.from_user_id === currentUserId;
+  const encryptedAesKey = isSentByMe
+    ? msg.payload.encryptedKeyForSelf
+    : msg.payload.encryptedKey;
+  try {
+    const plaintext = await decryptMessage(
+      encryptedAesKey,
+      msg.payload.ciphertext,
+      msg.payload.iv,
+      myPrivateKey
+    );
+    return { ...msg, plaintext, decryptionError: false };
+  } catch {
+    return { ...msg, plaintext: "[could not decrypt]", decryptionError: true };
+  }
+}
+
 export function useConversation(otherUserId) {
   const { user } = useAuth();
   const [messages, setMessages] = useState([]);
@@ -16,101 +34,152 @@ export function useConversation(otherUserId) {
   const [error, setError] = useState(null);
   const [recipientPubKey, setRecipientPubKey] = useState(null);
 
+  // ── 1. Load history on conversation change ─────────────────────────────
   useEffect(() => {
     if (!otherUserId || !user) return;
-    let isMounted = true;
+    let cancelled = false;
 
-    const loadConversation = async () => {
+    const load = async () => {
       setLoading(true);
+      setError(null);
+      setMessages([]);
       try {
-        const pubKey = await getUserPublicKey(otherUserId);
-        if (isMounted) setRecipientPubKey(pubKey);
+        const [pubKey, myPrivateKey, rawHistory] = await Promise.all([
+          getUserPublicKey(otherUserId),
+          getPrivateKey(),
+          getMessageHistory(otherUserId),
+        ]);
 
-        const history = await getMessageHistory(otherUserId, user.id);
-        if (isMounted) setMessages(history);
-      } catch (err) {
-        if (isMounted) setError("Failed to load secure conversation.");
+        if (cancelled) return;
+        setRecipientPubKey(pubKey);
+
+        const decrypted = await Promise.all(
+          rawHistory.map((msg) => decryptOne(msg, myPrivateKey, user.id))
+        );
+        if (!cancelled) setMessages(decrypted);
+      } catch {
+        if (!cancelled) setError("Failed to load secure conversation.");
       } finally {
-        if (isMounted) setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
-    loadConversation();
-
-    // listen for incoming messages
-    const handleIncomingMessage = async (data) => {
-      // Only process the message if it belongs to the chat we are currently looking at!
-      if (
-        data.from_user_id === otherUserId ||
-        data.to_user_id === otherUserId
-      ) {
-        try {
-          const myPrivateKey = await getPrivateKey();
-
-          // Determine which locked AES key to open
-          const aesKeyToUse =
-            data.from_user_id === user.id
-              ? data.payload.encryptedKeyForSelf
-              : data.payload.encryptedKey;
-
-          // Decrypt on the fly
-          const plaintext = await decryptMessage(
-            aesKeyToUse,
-            data.payload.ciphertext,
-            data.payload.iv,
-            myPrivateKey
-          );
-
-          const newUIMessage = { ...data, plaintext, decryptionError: false };
-
-          // Push it to the top of the chat (API returns newest first)
-          if (isMounted) {
-            setMessages((prev) => [newUIMessage, ...prev]);
-          }
-        } catch (err) {
-          console.error("Failed to decrypt real-time message");
-        }
-      }
-    };
-
-    wsService.on("message.receive", handleIncomingMessage);
-
-    // Cleanup
+    load();
     return () => {
-      isMounted = false;
-      wsService.off("message.receive", handleIncomingMessage);
+      cancelled = true;
     };
   }, [otherUserId, user]);
 
-  // send message function
-  const sendMessage = async (plaintext) => {
-    if (!recipientPubKey || !plaintext.trim()) return;
+  // ── 2. WebSocket listeners ─────────────────────────────────────────────
+  useEffect(() => {
+    if (!otherUserId || !user) return;
 
-    try {
-      // Fetch your own public key to encrypt a copy for yourself
-      const myPubKey = await getUserPublicKey(user.id);
+    const handleIncoming = async (data) => {
+      // Only handle messages that belong to this conversation
+      const belongsHere =
+        data.from_user_id === otherUserId || data.to_user_id === otherUserId;
+      if (!belongsHere) return;
 
-      // Lock the message using AES-GCM and RSA-OAEP
-      const encryptedPayload = await encryptMessage(
-        plaintext,
-        recipientPubKey,
-        myPubKey
-      );
+      try {
+        const myPrivateKey = await getPrivateKey();
+        const decrypted = await decryptOne(data, myPrivateKey, user.id);
+        setMessages((prev) => {
+          // Deduplicate — replace optimistic temp message if ids match,
+          // otherwise just prepend
+          if (prev.some((m) => m.id === decrypted.id)) return prev;
+          // Also replace any temp message that has the same payload ciphertext
+          // (sent via WS frame — those don't have a server id yet)
+          const withoutTemp = prev.filter((m) => m._temp !== true);
+          return [decrypted, ...withoutTemp];
+        });
+      } catch {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === data.id)) return prev;
+          return [
+            {
+              ...data,
+              plaintext: "[could not decrypt]",
+              decryptionError: true,
+            },
+            ...prev,
+          ];
+        });
+      }
+    };
 
-      // Send to Koyeb database
-      const newMsg = await sendMessageOffline(otherUserId, encryptedPayload);
+    // On reconnect — refetch history to catch messages missed while offline
+    const handleReconnect = (connected) => {
+      if (!connected) return;
+      getMessageHistory(otherUserId)
+        .then(async (rawHistory) => {
+          const myPrivateKey = await getPrivateKey();
+          const decrypted = await Promise.all(
+            rawHistory.map((msg) => decryptOne(msg, myPrivateKey, user.id))
+          );
+          setMessages(decrypted);
+        })
+        .catch(() => {});
+    };
 
-      // Optimistic UI update (The Ghost Message Fix)
-      setMessages((prev) => [
-        { ...newMsg, plaintext, decryptionError: false },
-        ...prev,
-      ]);
-    } catch (err) {
-      console.error("Encryption or network failure during send:", err);
-      setError("Failed to encrypt and send message.");
-      throw err; // Throwing so the MessageInput text box doesn't clear if it fails
-    }
-  };
+    wsService.on("message.receive", handleIncoming);
+    wsService.on("connected", handleReconnect);
+
+    return () => {
+      wsService.off("message.receive", handleIncoming);
+      wsService.off("connected", handleReconnect);
+    };
+  }, [otherUserId, user]);
+
+  // ── 3. Send ────────────────────────────────────────────────────────────
+  const sendMessage = useCallback(
+    async (plaintext) => {
+      if (!recipientPubKey || !plaintext.trim()) return;
+      try {
+        const myPubKey = await getUserPublicKey(user.id);
+        const encryptedPayload = await encryptMessage(
+          plaintext,
+          recipientPubKey,
+          myPubKey
+        );
+
+        if (wsService.ws && wsService.ws.readyState === window.WebSocket.OPEN) {
+          // Send via WebSocket for real-time delivery to recipient
+          wsService.sendFrame("message.send", {
+            to: otherUserId,
+            payload: encryptedPayload,
+          });
+
+          // Optimistic UI — show immediately with a temp flag so the
+          // incoming message.receive event can cleanly replace it
+          const tempMsg = {
+            id: crypto.randomUUID(),
+            _temp: true,
+            from_user_id: user.id,
+            to_user_id: otherUserId,
+            payload: encryptedPayload,
+            plaintext,
+            decryptionError: false,
+            created_at: new Date().toISOString(),
+          };
+          setMessages((prev) => [tempMsg, ...prev]);
+        } else {
+          // WebSocket down — fall back to HTTP POST
+          const newMsg = await sendMessageOffline(
+            otherUserId,
+            encryptedPayload
+          );
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === newMsg.id)) return prev;
+            return [{ ...newMsg, plaintext, decryptionError: false }, ...prev];
+          });
+        }
+      } catch (err) {
+        setError("Failed to send message.");
+        throw err;
+      }
+    },
+    [recipientPubKey, otherUserId, user]
+  );
 
   return { messages, loading, error, sendMessage, recipientPubKey };
 }

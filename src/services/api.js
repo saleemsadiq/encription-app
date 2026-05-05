@@ -1,7 +1,8 @@
 import { API_BASE_URL } from "../utils/constants";
 
-// store the access token in memory (never in localStorage) for security
+// Store tokens in memory only — never localStorage
 let accessToken = null;
+let refreshTokenValue = null;
 
 export function setAccessToken(token) {
   accessToken = token;
@@ -9,6 +10,32 @@ export function setAccessToken(token) {
 
 export function getAccessToken() {
   return accessToken;
+}
+
+export function setRefreshToken(token) {
+  refreshTokenValue = token;
+}
+
+export function getRefreshToken() {
+  return refreshTokenValue;
+}
+
+export async function refreshAccessToken() {
+  if (!refreshTokenValue) throw new Error("No refresh token available");
+
+  const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh_token: refreshTokenValue }),
+  });
+
+  if (!response.ok) {
+    throw new Error("Token refresh failed");
+  }
+
+  const data = await response.json();
+  setAccessToken(data.access_token);
+  return data.access_token;
 }
 
 export async function apiFetch(endpoint, options = {}) {
@@ -27,7 +54,6 @@ export async function apiFetch(endpoint, options = {}) {
   });
 
   if (!response.ok) {
-    // Attempt to parse the error message from the server
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
       errorData.detail || `API request failed with status ${response.status}`

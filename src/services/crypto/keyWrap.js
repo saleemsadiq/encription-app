@@ -1,57 +1,66 @@
 import { bufferToBase64, base64ToBuffer } from "../../utils/base64";
 
-export async function deriveWrappingKey(password, saltUint8Array) {
-  const encoder = new TextEncoder();
-  const passwordKeyMaterial = await window.crypto.subtle.importKey(
+async function deriveWrappingKey(password, salt) {
+  const keyMaterial = await window.crypto.subtle.importKey(
     "raw",
-    encoder.encode(password),
+    new TextEncoder().encode(password),
     { name: "PBKDF2" },
     false,
-    ["deriveBits", "deriveKey"]
+    ["deriveKey"]
   );
-
-  return await window.crypto.subtle.deriveKey(
-    {
-      name: "PBKDF2",
-      salt: saltUint8Array,
-      iterations: 100000,
-      hash: "SHA-256",
-    },
-    passwordKeyMaterial,
-    { name: "AES-KW", length: 256 },
+  return window.crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 }, // ✅ changed from AES-KW
     false,
-    ["wrapKey", "unwrapKey"]
+    ["encrypt", "decrypt"] // ✅ changed from wrapKey/unwrapKey
   );
 }
 
 export async function wrapPrivateKey(privateKey, password) {
   const salt = window.crypto.getRandomValues(new Uint8Array(16));
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const wrappingKey = await deriveWrappingKey(password, salt);
 
-  const wrappedPrivateKeyBuffer = await window.crypto.subtle.wrapKey(
-    "pkcs8",
-    privateKey,
+  // Export to raw bytes first — avoids the 8-byte alignment constraint of AES-KW
+  const pkcs8Bytes = await window.crypto.subtle.exportKey("pkcs8", privateKey);
+
+  const ciphertext = await window.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
     wrappingKey,
-    "AES-KW"
+    pkcs8Bytes
   );
 
+  // Pack IV + ciphertext into one blob so the server only stores one field
+  const combined = new Uint8Array(12 + ciphertext.byteLength);
+  combined.set(iv, 0);
+  combined.set(new Uint8Array(ciphertext), 12);
+
   return {
-    wrappedKeyBase64: bufferToBase64(wrappedPrivateKeyBuffer),
+    wrappedKeyBase64: bufferToBase64(combined.buffer),
     saltBase64: bufferToBase64(salt),
   };
 }
 
 export async function unwrapPrivateKey(wrappedKeyBase64, password, saltBase64) {
-  const saltBuffer = base64ToBuffer(saltBase64);
-  const wrappedKeyBuffer = base64ToBuffer(wrappedKeyBase64);
+  const combined = new Uint8Array(base64ToBuffer(wrappedKeyBase64));
+  const iv = combined.slice(0, 12); // first 12 bytes = IV
+  const ciphertext = combined.slice(12); // rest = encrypted key
 
-  const wrappingKey = await deriveWrappingKey(password, saltBuffer);
+  const wrappingKey = await deriveWrappingKey(
+    password,
+    base64ToBuffer(saltBase64)
+  );
 
-  return await window.crypto.subtle.unwrapKey(
-    "pkcs8",
-    wrappedKeyBuffer,
+  const pkcs8Bytes = await window.crypto.subtle.decrypt(
+    { name: "AES-GCM", iv },
     wrappingKey,
-    "AES-KW",
+    ciphertext
+  );
+
+  return window.crypto.subtle.importKey(
+    "pkcs8",
+    pkcs8Bytes,
     { name: "RSA-OAEP", hash: "SHA-256" },
     true,
     ["decrypt"]

@@ -5,48 +5,43 @@ import { useAuth } from "../hooks/useAuth";
 export const SocketContext = createContext(null);
 
 export function SocketProvider({ children }) {
-  const { user } = useAuth(); // Know when the user logs in/out
+  const { user } = useAuth();
   const [isConnected, setIsConnected] = useState(false);
-  const [onlineUsers, setOnlineUsers] = useState(new Set()); // a set is faster for checking who is online
+  const [onlineUsers, setOnlineUsers] = useState(new Set());
 
   useEffect(() => {
-    // Only establish a WebSocket connection if we have an authenticated user
-    if (user) {
-      wsService.connect();
-
-      // event Handlers
-      const handleConnected = (status) => setIsConnected(status);
-
-      const handleUserOnline = (data) => {
-        setOnlineUsers((prev) => {
-          const newSet = new Set(prev);
-          newSet.add(data.user_id);
-          return newSet;
-        });
-      };
-
-      const handleUserOffline = (data) => {
-        setOnlineUsers((prev) => {
-          const newSet = new Set(prev);
-          newSet.delete(data.user_id);
-          return newSet;
-        });
-      };
-
-      // Attach Listeners
-      wsService.on("connected", handleConnected);
-      wsService.on("user.online", handleUserOnline);
-      wsService.on("user.offline", handleUserOffline);
-
-      // cleanup on unmount or logout
-      return () => {
-        wsService.off("connected", handleConnected);
-        wsService.off("user.online", handleUserOnline);
-        wsService.off("user.offline", handleUserOffline);
-        wsService.disconnect();
-        setOnlineUsers(new Set());
-      };
+    if (!user) {
+      // User logged out — disconnect cleanly
+      wsService.disconnect();
+      setIsConnected(false);
+      setOnlineUsers(new Set());
+      return;
     }
+
+    // Connect once when user is available
+    wsService.connect();
+
+    const handleConnected = (status) => setIsConnected(status);
+    const handleUserOnline = (data) =>
+      setOnlineUsers((prev) => new Set([...prev, data.user_id]));
+    const handleUserOffline = (data) =>
+      setOnlineUsers((prev) => {
+        const s = new Set(prev);
+        s.delete(data.user_id);
+        return s;
+      });
+
+    wsService.on("connected", handleConnected);
+    wsService.on("user.online", handleUserOnline);
+    wsService.on("user.offline", handleUserOffline);
+
+    return () => {
+      // Only remove these specific listeners — do NOT disconnect here
+      // so useConversation's listeners survive
+      wsService.off("connected", handleConnected);
+      wsService.off("user.online", handleUserOnline);
+      wsService.off("user.offline", handleUserOffline);
+    };
   }, [user]);
 
   return (
